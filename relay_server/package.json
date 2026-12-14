@@ -1,0 +1,17 @@
+{
+  "name": "s-connector-relay",
+  "version": "1.0.0",
+  "description": "Low-latency WebSocket relay server for S.Connector cross-device remote control, text sync, and voice notes",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/server.test.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

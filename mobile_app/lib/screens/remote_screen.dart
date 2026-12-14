@@ -1,0 +1,464 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../services/connection_service.dart';
+
+class RemoteScreen extends StatefulWidget {
+  final ConnectionService service;
+
+  const RemoteScreen({super.key, required this.service});
+
+  @override
+  State<RemoteScreen> createState() => _RemoteScreenState();
+}
+
+class _RemoteScreenState extends State<RemoteScreen> {
+  final _typeController = TextEditingController();
+  final _transformController = TransformationController();
+
+  bool _screenExpanded = true;
+  bool _dragLocked = false;
+  bool _showKeyboardBar = false;
+
+  // Touchpad gesture tracking
+  Offset? _lastFocalPoint;
+  int _maxPointersInGesture = 0;
+  double _totalTravel = 0;
+
+  @override
+  void dispose() {
+    _typeController.dispose();
+    _transformController.dispose();
+    super.dispose();
+  }
+
+  void _openFullscreenStream() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => _FullscreenStreamPage(service: widget.service),
+      ),
+    );
+  }
+
+  void _toggleDragLock() {
+    setState(() => _dragLocked = !_dragLocked);
+    HapticFeedback.selectionClick();
+    widget.service.sendMouseClick(_dragLocked ? 'down' : 'up');
+  }
+
+  Future<void> _confirmLockPc() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Lock Laptop?'),
+        content: const Text('Are you sure you want to lock your laptop remotely?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Lock'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      widget.service.sendSystemAction('lock');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final svc = widget.service;
+
+    return ListenableBuilder(
+      listenable: svc,
+      builder: (context, _) {
+        return SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Collapsible Live Screen Viewer
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(10),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.desktop_windows_rounded, size: 18, color: Color(0xFF06B6D4)),
+                          const SizedBox(width: 8),
+                          const Text(
+                            'Live Screen',
+                            style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                          ),
+                          const Spacer(),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: _screenExpanded ? 'Collapse' : 'Expand',
+                            onPressed: () => setState(() => _screenExpanded = !_screenExpanded),
+                            icon: Icon(
+                              _screenExpanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                            ),
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: 'Fullscreen',
+                            onPressed: svc.latestScreenFrame != null ? _openFullscreenStream : null,
+                            icon: const Icon(Icons.fullscreen_rounded),
+                          ),
+                          const SizedBox(width: 4),
+                          FilledButton.tonalIcon(
+                            onPressed: svc.isHostOnline
+                                ? () => svc.setScreenStream(!svc.isStreaming)
+                                : null,
+                            icon: Icon(
+                              svc.isStreaming ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                              size: 18,
+                            ),
+                            label: Text(svc.isStreaming ? 'Stop' : 'Stream'),
+                          ),
+                        ],
+                      ),
+                      if (_screenExpanded) ...[
+                        const SizedBox(height: 8),
+                        AspectRatio(
+                          aspectRatio: 16 / 9,
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(10),
+                            child: Container(
+                              color: const Color(0xFF020617),
+                              child: svc.latestScreenFrame == null
+                                  ? Center(
+                                      child: Text(
+                                        svc.isHostOnline
+                                            ? 'Tap "Stream" to view laptop screen'
+                                            : 'Laptop is offline',
+                                        style: const TextStyle(color: Color(0xFF64748B)),
+                                      ),
+                                    )
+                                  : LayoutBuilder(
+                                      builder: (context, constraints) {
+                                        return InteractiveViewer(
+                                          transformationController: _transformController,
+                                          minScale: 1.0,
+                                          maxScale: 5.0,
+                                          child: GestureDetector(
+                                            onTapUp: (details) {
+                                              svc.sendTapScreen(
+                                                details.localPosition.dx / constraints.maxWidth,
+                                                details.localPosition.dy / constraints.maxHeight,
+                                              );
+                                            },
+                                            child: Image.memory(
+                                              svc.latestScreenFrame!,
+                                              gaplessPlayback: true,
+                                              fit: BoxFit.contain,
+                                              width: constraints.maxWidth,
+                                              height: constraints.maxHeight,
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+
+              // Precision Touchpad
+              GestureDetector(
+                onScaleStart: (details) {
+                  _lastFocalPoint = details.localFocalPoint;
+                  _maxPointersInGesture = details.pointerCount;
+                  _totalTravel = 0;
+                },
+                onScaleUpdate: (details) {
+                  if (details.pointerCount > _maxPointersInGesture) {
+                    _maxPointersInGesture = details.pointerCount;
+                  }
+                  if (_lastFocalPoint == null) return;
+                  final delta = details.localFocalPoint - _lastFocalPoint!;
+                  _lastFocalPoint = details.localFocalPoint;
+                  _totalTravel += delta.distance;
+
+                  if (details.pointerCount >= 2) {
+                    if (delta.dy.abs() > 1.5) {
+                      svc.sendMouseClick('scroll', dy: -delta.dy * 0.8);
+                    }
+                  } else {
+                    svc.sendMouseMove(delta.dx * 1.6, delta.dy * 1.6);
+                  }
+                },
+                onScaleEnd: (_) {
+                  if (_totalTravel < 8.0) {
+                    HapticFeedback.lightImpact();
+                    if (_maxPointersInGesture >= 2) {
+                      svc.sendMouseClick('right');
+                    } else if (_maxPointersInGesture == 1) {
+                      svc.sendMouseClick('left');
+                    }
+                  }
+                  _lastFocalPoint = null;
+                  _maxPointersInGesture = 0;
+                  _totalTravel = 0;
+                },
+                child: Container(
+                  height: _screenExpanded ? 195 : 300,
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [Color(0xFF1E293B), Color(0xFF0F172A)],
+                    ),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: _dragLocked ? const Color(0xFF06B6D4) : const Color(0xFF334155),
+                      width: _dragLocked ? 1.8 : 1.0,
+                    ),
+                  ),
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.touch_app_rounded,
+                          color: _dragLocked ? const Color(0xFF06B6D4) : const Color(0xFF64748B),
+                          size: 32,
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          _dragLocked ? 'Drag Lock Active' : 'Precision Touchpad',
+                          style: TextStyle(
+                            color: _dragLocked ? const Color(0xFF06B6D4) : const Color(0xFFCBD5E1),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        const Text(
+                          '1-Finger Drag: Move  •  1-Tap: Left  •  2-Tap: Right  •  2-Finger: Scroll',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Color(0xFF64748B), fontSize: 11),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+
+              // Quick Mouse Bar: Left Click | Drag Lock | Right Click
+              Row(
+                children: [
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton.tonal(
+                      onPressed: () {
+                        HapticFeedback.lightImpact();
+                        svc.sendMouseClick('left');
+                      },
+                      child: const Text('Left Click'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: _toggleDragLock,
+                      style: OutlinedButton.styleFrom(
+                        side: BorderSide(
+                          color: _dragLocked ? const Color(0xFF06B6D4) : const Color(0xFF334155),
+                        ),
+                        backgroundColor: _dragLocked ? const Color(0xFF0E7490).withValues(alpha: 0.3) : null,
+                      ),
+                      child: Text(
+                        'Drag Lock',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: _dragLocked ? const Color(0xFF22D3EE) : null,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton.tonal(
+                      onPressed: () {
+                        HapticFeedback.lightImpact();
+                        svc.sendMouseClick('right');
+                      },
+                      child: const Text('Right Click'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+
+              // Shortcut Strip
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    _ShortcutChip('Esc', () => svc.sendKeyboardKey('esc')),
+                    _ShortcutChip('Tab', () => svc.sendKeyboardKey('tab')),
+                    _ShortcutChip('Ctrl', () => svc.sendKeyboardKey('ctrl')),
+                    _ShortcutChip('Alt', () => svc.sendKeyboardKey('alt')),
+                    _ShortcutChip('Win', () => svc.sendKeyboardKey('win')),
+                    _ShortcutChip('Copy', () => svc.sendKeyboardKey('ctrl+c')),
+                    _ShortcutChip('Paste', () => svc.sendKeyboardKey('ctrl+v')),
+                    _ShortcutChip('Alt+Tab', () => svc.sendKeyboardKey('alt+tab')),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+
+              // System Controls + Toggleable Keyboard Button
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                alignment: WrapAlignment.spaceBetween,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: () => svc.sendSystemAction('volume_down'),
+                    icon: const Icon(Icons.volume_down_rounded, size: 17),
+                    label: const Text('Vol -'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => svc.sendSystemAction('volume_up'),
+                    icon: const Icon(Icons.volume_up_rounded, size: 17),
+                    label: const Text('Vol +'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => svc.sendSystemAction('mute'),
+                    icon: const Icon(Icons.volume_off_rounded, size: 17),
+                    label: const Text('Mute'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _confirmLockPc,
+                    icon: const Icon(Icons.lock_rounded, size: 17),
+                    label: const Text('Lock PC'),
+                  ),
+                  FilledButton.tonalIcon(
+                    onPressed: () => setState(() => _showKeyboardBar = !_showKeyboardBar),
+                    icon: const Icon(Icons.keyboard_rounded, size: 18),
+                    label: const Text('Keyboard'),
+                  ),
+                ],
+              ),
+
+              // Toggleable Keyboard Bar (zero clutter when closed)
+              if (_showKeyboardBar) ...[
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _typeController,
+                        autofocus: true,
+                        decoration: const InputDecoration(
+                          hintText: 'Type text onto laptop...',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                        onSubmitted: (val) {
+                          svc.sendKeyboardType(val);
+                          _typeController.clear();
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: () {
+                        svc.sendKeyboardType(_typeController.text);
+                        _typeController.clear();
+                      },
+                      child: const Text('Send'),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _ShortcutChip extends StatelessWidget {
+  final String label;
+  final VoidCallback onTap;
+
+  const _ShortcutChip(this.label, this.onTap);
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: ActionChip(
+        backgroundColor: const Color(0xFF1E293B),
+        side: const BorderSide(color: Color(0xFF334155)),
+        label: Text(label, style: const TextStyle(fontSize: 12)),
+        onPressed: onTap,
+      ),
+    );
+  }
+}
+
+class _FullscreenStreamPage extends StatelessWidget {
+  final ConnectionService service;
+
+  const _FullscreenStreamPage({required this.service});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black87,
+        title: const Text('Live Screen'),
+      ),
+      body: ListenableBuilder(
+        listenable: service,
+        builder: (context, _) {
+          final frame = service.latestScreenFrame;
+          if (frame == null) {
+            return const Center(child: Text('Waiting for frame...'));
+          }
+          return LayoutBuilder(
+            builder: (context, constraints) {
+              return InteractiveViewer(
+                minScale: 1.0,
+                maxScale: 6.0,
+                child: GestureDetector(
+                  onTapUp: (details) {
+                    service.sendTapScreen(
+                      details.localPosition.dx / constraints.maxWidth,
+                      details.localPosition.dy / constraints.maxHeight,
+                    );
+                  },
+                  child: Center(
+                    child: Image.memory(
+                      frame,
+                      gaplessPlayback: true,
+                      fit: BoxFit.contain,
+                      width: constraints.maxWidth,
+                      height: constraints.maxHeight,
+                    ),
+                  ),
+                ),
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+}
