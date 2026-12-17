@@ -1,9 +1,10 @@
-"""Lightweight JPEG screen capture using mss and Pillow."""
+"""Lightweight JPEG screen capture using mss and Pillow, with live cursor overlay."""
 
 import base64
 import io
 import mss
-from PIL import Image
+from PIL import Image, ImageDraw
+import pyautogui
 
 
 class ScreenStreamer:
@@ -14,33 +15,52 @@ class ScreenStreamer:
         self.quality = quality
         self.max_width = max_width
         self.enabled = False
-        self._sct = None
         self.primary_monitor: dict | None = None
 
-    def _ensure_sct(self) -> mss.mss:
-        if self._sct is None:
-            self._sct = mss.mss()
-            # monitors[1] is the primary monitor; monitors[0] is virtual all-in-one
-            self.primary_monitor = (
-                self._sct.monitors[1] if len(self._sct.monitors) > 1 else self._sct.monitors[0]
-            )
-        return self._sct
-
     def get_primary_monitor_rect(self) -> dict | None:
-        self._ensure_sct()
+        if self.primary_monitor is None:
+            with mss.mss() as sct:
+                self.primary_monitor = (
+                    dict(sct.monitors[1]) if len(sct.monitors) > 1 else dict(sct.monitors[0])
+                )
         return self.primary_monitor
 
     def capture_frame_b64(self) -> tuple[str, int, int]:
-        """Capture primary screen and return (base64_jpeg, width, height)."""
-        sct = self._ensure_sct()
-        mon = self.primary_monitor or sct.monitors[1]
-        raw = sct.grab(mon)
+        """Capture primary screen, overlay cursor, and return (base64_jpeg, width, height)."""
+        # Create mss per call so it is always safe inside asyncio.to_thread workers on Windows
+        with mss.mss() as sct:
+            mon = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
+            self.primary_monitor = dict(mon)
+            raw = sct.grab(mon)
 
         img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+        scale = 1.0
         if img.width > self.max_width:
-            ratio = self.max_width / float(img.width)
-            new_h = max(1, int(img.height * ratio))
+            scale = self.max_width / float(img.width)
+            new_h = max(1, int(img.height * scale))
             img = img.resize((self.max_width, new_h), Image.Resampling.BILINEAR)
+
+        # Draw a large, high-contrast mouse cursor so it is easy to see on mobile screens
+        try:
+            mx, my = pyautogui.position()
+            rel_x = int((mx - mon["left"]) * scale)
+            rel_y = int((my - mon["top"]) * scale)
+            if 0 <= rel_x < img.width and 0 <= rel_y < img.height:
+                draw = ImageDraw.Draw(img)
+                r_outer = 16
+                r_inner = 7
+                draw.ellipse(
+                    (rel_x - r_outer, rel_y - r_outer, rel_x + r_outer, rel_y + r_outer),
+                    fill="#06B6D4",
+                    outline="#FFFFFF",
+                    width=3,
+                )
+                draw.ellipse(
+                    (rel_x - r_inner, rel_y - r_inner, rel_x + r_inner, rel_y + r_inner),
+                    fill="#FFFFFF",
+                )
+        except Exception:
+            pass
 
         buf = io.BytesIO()
         img.save(buf, format="JPEG", quality=self.quality, optimize=True)

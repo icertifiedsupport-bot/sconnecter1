@@ -37,13 +37,13 @@ export function createRelayServer({
     );
   }
 
-  /** @type {Map<string, { host: WebSocket | null, clients: Set<WebSocket> }>} */
+  /** @type {Map<string, { token: string, host: WebSocket | null, clients: Set<WebSocket> }>} */
   const rooms = new Map();
 
-  function getOrCreateRoom(roomId) {
+  function getOrCreateRoom(roomId, token) {
     let room = rooms.get(roomId);
     if (!room) {
-      room = { host: null, clients: new Set() };
+      room = { token, host: null, clients: new Set() };
       rooms.set(roomId, room);
     }
     return room;
@@ -92,8 +92,27 @@ export function createRelayServer({
     maxPayload: MAX_PAYLOAD_BYTES,
   });
 
-  function attachAuthenticatedSocket(ws, roomId, role) {
-    const room = getOrCreateRoom(roomId);
+  function authorizeRoomAccess(roomId, providedToken) {
+    const cleanToken = String(providedToken || '').trim();
+    if (cleanToken.length < 4) {
+      return { ok: false, reason: 'Token must be at least 4 characters' };
+    }
+    // If global token is explicitly enforced, require it; otherwise use per-room token
+    if (process.env.ENFORCE_GLOBAL_TOKEN === 'true' && secretToken) {
+      if (!verifyToken(cleanToken, secretToken)) {
+        return { ok: false, reason: 'Unauthorized: invalid token' };
+      }
+      return { ok: true, token: cleanToken };
+    }
+    const existing = rooms.get(roomId);
+    if (existing && !verifyToken(cleanToken, existing.token)) {
+      return { ok: false, reason: 'Unauthorized: invalid room token' };
+    }
+    return { ok: true, token: cleanToken };
+  }
+
+  function attachAuthenticatedSocket(ws, roomId, role, token) {
+    const room = getOrCreateRoom(roomId, token);
     ws.roomId = roomId;
     ws.role = role;
     ws.isAuthenticated = true;
@@ -145,12 +164,13 @@ export function createRelayServer({
     let authTimer = null;
 
     if (qToken && qRoom && (qRole === 'host' || qRole === 'client')) {
-      if (!secretToken || !verifyToken(String(qToken), secretToken)) {
-        sendJson(ws, { type: 'error', message: 'Unauthorized: invalid token' });
+      const auth = authorizeRoomAccess(String(qRoom).trim(), qToken);
+      if (!auth.ok) {
+        sendJson(ws, { type: 'error', message: auth.reason });
         ws.close(4003, 'Unauthorized');
         return;
       }
-      attachAuthenticatedSocket(ws, String(qRoom), qRole);
+      attachAuthenticatedSocket(ws, String(qRoom).trim(), qRole, auth.token);
     } else {
       // Wait for an explicit auth message
       authTimer = setTimeout(() => {
@@ -174,11 +194,6 @@ export function createRelayServer({
             ws.close(4003, 'Must authenticate first');
             return;
           }
-          if (!secretToken || !verifyToken(String(msg.token || ''), secretToken)) {
-            sendJson(ws, { type: 'error', message: 'Unauthorized: invalid token' });
-            ws.close(4003, 'Unauthorized');
-            return;
-          }
           const roomId = String(msg.room || '').trim();
           const role = msg.role;
           if (!roomId || (role !== 'host' && role !== 'client')) {
@@ -186,11 +201,17 @@ export function createRelayServer({
             ws.close(4000, 'Invalid room or role');
             return;
           }
+          const auth = authorizeRoomAccess(roomId, msg.token);
+          if (!auth.ok) {
+            sendJson(ws, { type: 'error', message: auth.reason });
+            ws.close(4003, 'Unauthorized');
+            return;
+          }
           if (authTimer) {
             clearTimeout(authTimer);
             authTimer = null;
           }
-          attachAuthenticatedSocket(ws, roomId, role);
+          attachAuthenticatedSocket(ws, roomId, role, auth.token);
         } catch {
           ws.close(4000, 'Malformed auth payload');
         }

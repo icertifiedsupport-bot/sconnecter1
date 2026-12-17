@@ -40,6 +40,7 @@ dependencies:
   audioplayers: ^6.7.1
   path_provider: ^2.1.6
   uuid: ^4.7.0
+  image_picker: ^1.2.4
 
 dev_dependencies:
   flutter_test:

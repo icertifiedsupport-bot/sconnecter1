@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 
@@ -22,6 +24,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
   final _scrollController = ScrollController();
   final _recorder = AudioRecorder();
   final _player = AudioPlayer();
+  final _picker = ImagePicker();
 
   bool _isRecording = false;
   DateTime? _recordStartTime;
@@ -73,6 +76,35 @@ class _MessagesScreenState extends State<MessagesScreen> {
     final mins = totalSecs ~/ 60;
     final secs = (totalSecs % 60).toString().padLeft(2, '0');
     return '$mins:$secs';
+  }
+
+  Future<void> _pickAndSendImage() async {
+    final picked = await _picker.pickImage(
+      source: ImageSource.gallery,
+      imageQuality: 85,
+      maxWidth: 1920,
+    );
+    if (picked != null) {
+      await widget.service.sendImageFile(picked.path);
+    }
+  }
+
+  void _openImageViewer(String path) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          backgroundColor: Colors.black,
+          appBar: AppBar(backgroundColor: Colors.black87, title: const Text('Image')),
+          body: Center(
+            child: InteractiveViewer(
+              minScale: 0.5,
+              maxScale: 5.0,
+              child: Image.file(File(path)),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _toggleRecord() async {
@@ -165,14 +197,14 @@ class _MessagesScreenState extends State<MessagesScreen> {
           child: Row(
             children: [
               const Text(
-                'Text & Voice Sync',
+                'Text, Images & Voice Sync (Saved)',
                 style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8), fontWeight: FontWeight.w500),
               ),
               const Spacer(),
               TextButton.icon(
                 onPressed: svc.messages.isEmpty ? null : svc.clearMessages,
                 icon: const Icon(Icons.delete_sweep_rounded, size: 16),
-                label: const Text('Clear Chat', style: TextStyle(fontSize: 12)),
+                label: const Text('Clear', style: TextStyle(fontSize: 12)),
               ),
             ],
           ),
@@ -185,7 +217,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
               if (items.isEmpty) {
                 return const Center(
                   child: Text(
-                    'Send text (auto-copies to laptop clipboard)\nor tap the mic to send a voice note.',
+                    'Send text (auto-copies to laptop clipboard),\nshare images, or record a voice note.',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: Color(0xFF64748B)),
                   ),
@@ -260,6 +292,30 @@ class _MessagesScreenState extends State<MessagesScreen> {
                               item.text ?? '',
                               style: const TextStyle(color: Color(0xFFF1F5F9), fontSize: 14),
                             )
+                          else if (item.kind == ChatItemKind.image)
+                            Builder(
+                              builder: (_) {
+                                final imgPath = item.localImagePath;
+                                if (imgPath == null || !File(imgPath).existsSync()) {
+                                  return const Text(
+                                    'Image unavailable',
+                                    style: TextStyle(color: Colors.white54),
+                                  );
+                                }
+                                return GestureDetector(
+                                  onTap: () => _openImageViewer(imgPath),
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: Image.file(
+                                      File(imgPath),
+                                      width: 210,
+                                      height: 210,
+                                      fit: BoxFit.cover,
+                                    ),
+                                  ),
+                                );
+                              },
+                            )
                           else
                             Builder(
                               builder: (_) {
@@ -321,13 +377,19 @@ class _MessagesScreenState extends State<MessagesScreen> {
         SafeArea(
           top: false,
           child: Container(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 12),
             decoration: const BoxDecoration(
               color: Color(0xFF0B1120),
               border: Border(top: BorderSide(color: Color(0xFF1E293B))),
             ),
             child: Row(
               children: [
+                IconButton.filledTonal(
+                  onPressed: _pickAndSendImage,
+                  icon: const Icon(Icons.image_rounded),
+                  tooltip: 'Share Image',
+                ),
+                const SizedBox(width: 6),
                 IconButton.filledTonal(
                   onPressed: _toggleRecord,
                   style: IconButton.styleFrom(
@@ -337,7 +399,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
                   tooltip: _isRecording ? 'Stop & Send' : 'Record Voice Note',
                 ),
                 if (_isRecording) ...[
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 6),
                   Text(
                     '● ${_recSeconds ~/ 60}:${(_recSeconds % 60).toString().padLeft(2, '0')}',
                     style: const TextStyle(
@@ -346,7 +408,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
                     ),
                   ),
                 ],
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 Expanded(
                   child: TextField(
                     controller: _textController,
@@ -358,7 +420,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
                     onSubmitted: (_) => _sendText(),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 IconButton.filled(
                   onPressed: _sendText,
                   icon: const Icon(Icons.send_rounded),

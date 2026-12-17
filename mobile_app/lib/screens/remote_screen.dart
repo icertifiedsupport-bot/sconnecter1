@@ -299,6 +299,34 @@ class _RemoteScreenState extends State<RemoteScreen> {
                   ),
                 ],
               ),
+              const SizedBox(height: 8),
+
+              // Scroll Up / Scroll Down Buttons
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.tonalIcon(
+                      onPressed: () {
+                        HapticFeedback.selectionClick();
+                        svc.sendMouseClick('scroll', dy: 3);
+                      },
+                      icon: const Icon(Icons.arrow_upward_rounded, size: 18),
+                      label: const Text('Scroll Up'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: FilledButton.tonalIcon(
+                      onPressed: () {
+                        HapticFeedback.selectionClick();
+                        svc.sendMouseClick('scroll', dy: -3);
+                      },
+                      icon: const Icon(Icons.arrow_downward_rounded, size: 18),
+                      label: const Text('Scroll Down'),
+                    ),
+                  ),
+                ],
+              ),
               const SizedBox(height: 10),
 
               // Shortcut Strip
@@ -346,9 +374,17 @@ class _RemoteScreenState extends State<RemoteScreen> {
                     label: const Text('Lock PC'),
                   ),
                   FilledButton.tonalIcon(
-                    onPressed: () => setState(() => _showKeyboardBar = !_showKeyboardBar),
-                    icon: const Icon(Icons.keyboard_rounded, size: 18),
-                    label: const Text('Keyboard'),
+                    onPressed: () {
+                      if (_showKeyboardBar) {
+                        FocusScope.of(context).unfocus();
+                      }
+                      setState(() => _showKeyboardBar = !_showKeyboardBar);
+                    },
+                    icon: Icon(
+                      _showKeyboardBar ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded,
+                      size: 18,
+                    ),
+                    label: Text(_showKeyboardBar ? 'Close KB' : 'Keyboard'),
                   ),
                 ],
               ),
@@ -381,6 +417,15 @@ class _RemoteScreenState extends State<RemoteScreen> {
                       },
                       child: const Text('Send'),
                     ),
+                    const SizedBox(width: 4),
+                    IconButton(
+                      tooltip: 'Close Keyboard',
+                      onPressed: () {
+                        FocusScope.of(context).unfocus();
+                        setState(() => _showKeyboardBar = false);
+                      },
+                      icon: const Icon(Icons.close_rounded),
+                    ),
                   ],
                 ),
               ],
@@ -412,52 +457,242 @@ class _ShortcutChip extends StatelessWidget {
   }
 }
 
-class _FullscreenStreamPage extends StatelessWidget {
+class _FullscreenStreamPage extends StatefulWidget {
   final ConnectionService service;
 
   const _FullscreenStreamPage({required this.service});
 
   @override
+  State<_FullscreenStreamPage> createState() => _FullscreenStreamPageState();
+}
+
+class _FullscreenStreamPageState extends State<_FullscreenStreamPage> {
+  final _typeCtrl = TextEditingController();
+  bool _showMousePad = false;
+  bool _showKeyboard = false;
+  Offset? _lastFocal;
+  int _maxPointers = 0;
+  double _travel = 0;
+
+  @override
+  void dispose() {
+    _typeCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final svc = widget.service;
+
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
         backgroundColor: Colors.black87,
         title: const Text('Live Screen'),
+        actions: [
+          IconButton(
+            tooltip: 'Mouse / Touchpad',
+            icon: Icon(
+              Icons.mouse_rounded,
+              color: _showMousePad ? const Color(0xFF06B6D4) : Colors.white,
+            ),
+            onPressed: () => setState(() => _showMousePad = !_showMousePad),
+          ),
+          IconButton(
+            tooltip: 'Keyboard',
+            icon: Icon(
+              _showKeyboard ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded,
+              color: _showKeyboard ? const Color(0xFF06B6D4) : Colors.white,
+            ),
+            onPressed: () {
+              if (_showKeyboard) FocusScope.of(context).unfocus();
+              setState(() => _showKeyboard = !_showKeyboard);
+            },
+          ),
+        ],
       ),
-      body: ListenableBuilder(
-        listenable: service,
-        builder: (context, _) {
-          final frame = service.latestScreenFrame;
-          if (frame == null) {
-            return const Center(child: Text('Waiting for frame...'));
-          }
-          return LayoutBuilder(
-            builder: (context, constraints) {
-              return InteractiveViewer(
-                minScale: 1.0,
-                maxScale: 6.0,
-                child: GestureDetector(
-                  onTapUp: (details) {
-                    service.sendTapScreen(
-                      details.localPosition.dx / constraints.maxWidth,
-                      details.localPosition.dy / constraints.maxHeight,
+      body: Column(
+        children: [
+          Expanded(
+            child: ListenableBuilder(
+              listenable: svc,
+              builder: (context, _) {
+                final frame = svc.latestScreenFrame;
+                if (frame == null) {
+                  return const Center(child: Text('Waiting for frame...'));
+                }
+                return LayoutBuilder(
+                  builder: (context, constraints) {
+                    return InteractiveViewer(
+                      minScale: 1.0,
+                      maxScale: 6.0,
+                      child: GestureDetector(
+                        onTapUp: (details) {
+                          svc.sendTapScreen(
+                            details.localPosition.dx / constraints.maxWidth,
+                            details.localPosition.dy / constraints.maxHeight,
+                          );
+                        },
+                        child: Center(
+                          child: Image.memory(
+                            frame,
+                            gaplessPlayback: true,
+                            fit: BoxFit.contain,
+                            width: constraints.maxWidth,
+                            height: constraints.maxHeight,
+                          ),
+                        ),
+                      ),
                     );
                   },
-                  child: Center(
-                    child: Image.memory(
-                      frame,
-                      gaplessPlayback: true,
-                      fit: BoxFit.contain,
-                      width: constraints.maxWidth,
-                      height: constraints.maxHeight,
+                );
+              },
+            ),
+          ),
+          if (_showMousePad)
+            Container(
+              color: const Color(0xFF0F172A),
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  GestureDetector(
+                    onScaleStart: (d) {
+                      _lastFocal = d.localFocalPoint;
+                      _maxPointers = d.pointerCount;
+                      _travel = 0;
+                    },
+                    onScaleUpdate: (d) {
+                      if (d.pointerCount > _maxPointers) _maxPointers = d.pointerCount;
+                      if (_lastFocal == null) return;
+                      final delta = d.localFocalPoint - _lastFocal!;
+                      _lastFocal = d.localFocalPoint;
+                      _travel += delta.distance;
+                      if (d.pointerCount >= 2) {
+                        if (delta.dy.abs() > 1.5) {
+                          svc.sendMouseClick('scroll', dy: -delta.dy * 0.8);
+                        }
+                      } else {
+                        svc.sendMouseMove(delta.dx * 1.6, delta.dy * 1.6);
+                      }
+                    },
+                    onScaleEnd: (_) {
+                      if (_travel < 8.0) {
+                        svc.sendMouseClick(_maxPointers >= 2 ? 'right' : 'left');
+                      }
+                      _lastFocal = null;
+                      _maxPointers = 0;
+                      _travel = 0;
+                    },
+                    child: Container(
+                      height: 110,
+                      width: double.infinity,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1E293B),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFF334155)),
+                      ),
+                      child: const Center(
+                        child: Text(
+                          'Touchpad (Drag to move • Tap to click)',
+                          style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              );
-            },
-          );
-        },
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.tonal(
+                          onPressed: () => svc.sendMouseClick('left'),
+                          child: const Text('Left'),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: FilledButton.tonal(
+                          onPressed: () => svc.sendMouseClick('right'),
+                          child: const Text('Right'),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      IconButton.filledTonal(
+                        tooltip: 'Scroll Up',
+                        onPressed: () => svc.sendMouseClick('scroll', dy: 3),
+                        icon: const Icon(Icons.arrow_upward_rounded),
+                      ),
+                      IconButton.filledTonal(
+                        tooltip: 'Scroll Down',
+                        onPressed: () => svc.sendMouseClick('scroll', dy: -3),
+                        icon: const Icon(Icons.arrow_downward_rounded),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          if (_showKeyboard)
+            Container(
+              color: const Color(0xFF0F172A),
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        _ShortcutChip('Esc', () => svc.sendKeyboardKey('esc')),
+                        _ShortcutChip('Tab', () => svc.sendKeyboardKey('tab')),
+                        _ShortcutChip('Enter', () => svc.sendKeyboardKey('enter')),
+                        _ShortcutChip('Bksp', () => svc.sendKeyboardKey('backspace')),
+                        _ShortcutChip('Copy', () => svc.sendKeyboardKey('ctrl+c')),
+                        _ShortcutChip('Paste', () => svc.sendKeyboardKey('ctrl+v')),
+                        _ShortcutChip('Alt+Tab', () => svc.sendKeyboardKey('alt+tab')),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _typeCtrl,
+                          autofocus: true,
+                          decoration: const InputDecoration(
+                            hintText: 'Type onto laptop...',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                          onSubmitted: (val) {
+                            svc.sendKeyboardType(val);
+                            _typeCtrl.clear();
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      FilledButton(
+                        onPressed: () {
+                          svc.sendKeyboardType(_typeCtrl.text);
+                          _typeCtrl.clear();
+                        },
+                        child: const Text('Send'),
+                      ),
+                      IconButton(
+                        tooltip: 'Close Keyboard',
+                        onPressed: () {
+                          FocusScope.of(context).unfocus();
+                          setState(() => _showKeyboard = false);
+                        },
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+        ],
       ),
     );
   }

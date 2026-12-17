@@ -1,6 +1,10 @@
 """Entry point for S.Connector Laptop Agent."""
 
 import asyncio
+import base64
+from datetime import datetime
+import json
+from pathlib import Path
 import threading
 import time
 import uuid
@@ -32,7 +36,29 @@ def main() -> None:
     auto_play_state = {"enabled": cfg.auto_play_voice_notes}
 
     ui_ref: dict[str, CompanionUI | None] = {"ui": None}
-    bridge_ref: dict[str, NetworkBridge | None] = {"bridge": None}
+    history_lock = threading.Lock()
+    history_items: list[dict] = []
+
+    if cfg.history_file.exists():
+        try:
+            loaded = json.loads(cfg.history_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                history_items = loaded
+        except Exception:
+            history_items = []
+
+    def save_history_item(entry: dict) -> None:
+        with history_lock:
+            history_items.append(entry)
+            # Keep last 500 items so file stays fast
+            trimmed = history_items[-500:]
+            try:
+                cfg.history_file.write_text(
+                    json.dumps(trimmed, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except Exception:
+                pass
 
     def on_message(msg: dict) -> None:
         mtype = msg.get("type")
@@ -66,6 +92,7 @@ def main() -> None:
                     pyperclip.copy(text)
                 except Exception:
                     pass
+                save_history_item({"kind": "text", "sender": "Phone (Auto-copied)", "text": text})
                 if ui_ref["ui"]:
                     ui_ref["ui"].append_chat("Phone (Auto-copied)", text)
         elif mtype == "voice_note":
@@ -73,10 +100,22 @@ def main() -> None:
             fmt = msg.get("format", "wav")
             if b64:
                 saved_path = audio.save_incoming_voice_note(b64, fmt)
+                label = f"Phone ({saved_path.name})"
+                save_history_item({"kind": "voice", "label": label, "path": str(saved_path)})
                 if ui_ref["ui"]:
-                    ui_ref["ui"].add_voice_note(f"Phone ({saved_path.name})", saved_path)
+                    ui_ref["ui"].add_voice_note(label, saved_path)
                 if auto_play_state["enabled"]:
                     audio.play_file(saved_path)
+        elif mtype == "image_share":
+            b64 = msg.get("image_b64", "")
+            ext = str(msg.get("format", "jpg")).strip().lower().lstrip(".") or "jpg"
+            if b64:
+                ts_name = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+                img_path = cfg.images_dir / f"img_{ts_name}.{ext}"
+                img_path.write_bytes(base64.b64decode(b64))
+                save_history_item({"kind": "image", "sender": "Phone", "path": str(img_path)})
+                if ui_ref["ui"]:
+                    ui_ref["ui"].add_image_card("Phone", img_path)
 
     def on_status(channel: str, status_text: str) -> None:
         if ui_ref["ui"]:
@@ -91,9 +130,9 @@ def main() -> None:
         on_message=on_message,
         on_status=on_status,
     )
-    bridge_ref["bridge"] = bridge
 
     def send_text_to_mobile(text: str) -> None:
+        save_history_item({"kind": "text", "sender": "Laptop", "text": text})
         if ui_ref["ui"]:
             ui_ref["ui"].append_chat("Laptop", text)
         bridge.send_json_threadsafe(
@@ -106,6 +145,26 @@ def main() -> None:
             }
         )
 
+    def send_image_to_mobile(file_path: Path) -> None:
+        if not file_path.exists():
+            return
+        raw_bytes = file_path.read_bytes()
+        b64 = base64.b64encode(raw_bytes).decode("ascii")
+        ext = file_path.suffix.lstrip(".").lower() or "jpg"
+        save_history_item({"kind": "image", "sender": "Laptop", "path": str(file_path)})
+        if ui_ref["ui"]:
+            ui_ref["ui"].add_image_card("Laptop", file_path)
+        bridge.send_json_threadsafe(
+            {
+                "type": "image_share",
+                "id": str(uuid.uuid4()),
+                "image_b64": b64,
+                "format": ext,
+                "sender": "laptop",
+                "ts": int(time.time() * 1000),
+            }
+        )
+
     def toggle_record() -> bool:
         if not audio.is_recording:
             audio.start_recording()
@@ -113,8 +172,10 @@ def main() -> None:
         result = audio.stop_recording()
         if result:
             b64, duration_ms = result
+            msg_txt = f"Sent voice note ({duration_ms / 1000:.1f}s)"
+            save_history_item({"kind": "text", "sender": "Laptop", "text": msg_txt})
             if ui_ref["ui"]:
-                ui_ref["ui"].append_chat("Laptop", f"Sent voice note ({duration_ms / 1000:.1f}s)")
+                ui_ref["ui"].append_chat("Laptop", msg_txt)
             bridge.send_json_threadsafe(
                 {
                     "type": "voice_note",
@@ -133,10 +194,28 @@ def main() -> None:
         on_toggle_record=toggle_record,
         on_play_voice=audio.play_file,
         on_toggle_autoplay=lambda v: auto_play_state.__setitem__("enabled", v),
+        on_send_image=send_image_to_mobile,
         voice_notes_dir=cfg.voice_notes_dir,
         initial_autoplay=cfg.auto_play_voice_notes,
+        relay_url=cfg.relay_url,
+        room_id=cfg.room_id,
+        secret_token=cfg.secret_token,
     )
     ui_ref["ui"] = ui
+
+    # Restore saved chat history into UI
+    for item in history_items:
+        kind = item.get("kind")
+        if kind == "text":
+            ui.append_chat(item.get("sender", "Chat"), item.get("text", ""))
+        elif kind == "voice":
+            p = Path(item.get("path", ""))
+            if p.exists():
+                ui.add_voice_note(item.get("label", p.name), p)
+        elif kind == "image":
+            p = Path(item.get("path", ""))
+            if p.exists():
+                ui.add_image_card(item.get("sender", "Image"), p)
 
     async def screen_stream_loop() -> None:
         while True:

@@ -16,10 +16,13 @@ class ConnectionService extends ChangeNotifier {
   static const _kSecretToken = 'secret_token';
   static const _kStreamFps = 'stream_fps';
   static const _kStreamQuality = 'stream_quality';
+  static const _kChatHistory = 'chat_history_v1';
 
   final _uuid = const Uuid();
 
-  String relayUrl = '';
+  static const _defaultRelayUrl = 'wss://talented-compassion-production-94dce489.up.railway.app';
+
+  String relayUrl = _defaultRelayUrl;
   String roomId = 'my-laptop-room';
   String secretToken = '';
   int streamFps = 8;
@@ -47,16 +50,35 @@ class ConnectionService extends ChangeNotifier {
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
-    relayUrl = prefs.getString(_kRelayUrl) ?? '';
+    relayUrl = prefs.getString(_kRelayUrl) ?? _defaultRelayUrl;
     roomId = prefs.getString(_kRoomId) ?? 'my-laptop-room';
     secretToken = prefs.getString(_kSecretToken) ?? '';
     streamFps = prefs.getInt(_kStreamFps) ?? 8;
     streamQuality = prefs.getInt(_kStreamQuality) ?? 45;
+
+    final rawHistory = prefs.getString(_kChatHistory);
+    if (rawHistory != null && rawHistory.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawHistory) as List<dynamic>;
+        messages.clear();
+        for (final entry in decoded) {
+          if (entry is Map<String, dynamic>) {
+            messages.add(ChatItem.fromJson(entry));
+          }
+        }
+      } catch (_) {}
+    }
     notifyListeners();
 
     if (relayUrl.isNotEmpty && secretToken.isNotEmpty) {
       connect();
     }
+  }
+
+  Future<void> _persistMessages() async {
+    final prefs = await SharedPreferences.getInstance();
+    final encoded = jsonEncode(messages.map((m) => m.toJson()).toList());
+    await prefs.setString(_kChatHistory, encoded);
   }
 
   Future<void> saveSettings({
@@ -214,6 +236,7 @@ class ConnectionService extends ChangeNotifier {
               ),
             );
             notifyListeners();
+            unawaited(_persistMessages());
           }
           break;
 
@@ -221,7 +244,7 @@ class ConnectionService extends ChangeNotifier {
           final b64 = msg['audio_b64']?.toString() ?? '';
           final fmt = (msg['format']?.toString() ?? 'wav').replaceAll('.', '');
           if (b64.isNotEmpty) {
-            final dir = await getTemporaryDirectory();
+            final dir = await getApplicationDocumentsDirectory();
             final file = File(
               '${dir.path}/vn_${DateTime.now().millisecondsSinceEpoch}.$fmt',
             );
@@ -237,6 +260,30 @@ class ConnectionService extends ChangeNotifier {
               ),
             );
             notifyListeners();
+            unawaited(_persistMessages());
+          }
+          break;
+
+        case 'image_share':
+          final b64 = msg['image_b64']?.toString() ?? '';
+          final ext = (msg['format']?.toString() ?? 'jpg').replaceAll('.', '');
+          if (b64.isNotEmpty) {
+            final dir = await getApplicationDocumentsDirectory();
+            final file = File(
+              '${dir.path}/img_${DateTime.now().millisecondsSinceEpoch}.$ext',
+            );
+            await file.writeAsBytes(base64Decode(b64));
+            messages.add(
+              ChatItem(
+                id: msg['id']?.toString() ?? _uuid.v4(),
+                kind: ChatItemKind.image,
+                sender: 'laptop',
+                timestamp: DateTime.now(),
+                localImagePath: file.path,
+              ),
+            );
+            notifyListeners();
+            unawaited(_persistMessages());
           }
           break;
       }
@@ -324,6 +371,7 @@ class ConnectionService extends ChangeNotifier {
       ),
     );
     notifyListeners();
+    unawaited(_persistMessages());
     _sendRaw({
       'type': 'chat_text',
       'id': id,
@@ -340,17 +388,23 @@ class ConnectionService extends ChangeNotifier {
     final b64 = base64Encode(bytes);
     final id = _uuid.v4();
 
+    // Save persistently in app documents directory
+    final docsDir = await getApplicationDocumentsDirectory();
+    final savedFile = File('${docsDir.path}/vn_sent_${DateTime.now().millisecondsSinceEpoch}.wav');
+    await savedFile.writeAsBytes(bytes);
+
     messages.add(
       ChatItem(
         id: id,
         kind: ChatItemKind.voice,
         sender: 'mobile',
         timestamp: DateTime.now(),
-        localAudioPath: filePath,
+        localAudioPath: savedFile.path,
         durationMs: durationMs,
       ),
     );
     notifyListeners();
+    unawaited(_persistMessages());
 
     _sendRaw({
       'type': 'voice_note',
@@ -363,9 +417,45 @@ class ConnectionService extends ChangeNotifier {
     });
   }
 
+  Future<void> sendImageFile(String filePath) async {
+    final file = File(filePath);
+    if (!await file.exists()) return;
+    final bytes = await file.readAsBytes();
+    final b64 = base64Encode(bytes);
+    final ext = filePath.split('.').last.toLowerCase();
+    final fmt = (ext == 'png' || ext == 'webp' || ext == 'jpg' || ext == 'jpeg') ? ext : 'jpg';
+    final id = _uuid.v4();
+
+    final docsDir = await getApplicationDocumentsDirectory();
+    final savedFile = File('${docsDir.path}/img_sent_${DateTime.now().millisecondsSinceEpoch}.$fmt');
+    await savedFile.writeAsBytes(bytes);
+
+    messages.add(
+      ChatItem(
+        id: id,
+        kind: ChatItemKind.image,
+        sender: 'mobile',
+        timestamp: DateTime.now(),
+        localImagePath: savedFile.path,
+      ),
+    );
+    notifyListeners();
+    unawaited(_persistMessages());
+
+    _sendRaw({
+      'type': 'image_share',
+      'id': id,
+      'image_b64': b64,
+      'format': fmt,
+      'sender': 'mobile',
+      'ts': DateTime.now().millisecondsSinceEpoch,
+    });
+  }
+
   void clearMessages() {
     messages.clear();
     notifyListeners();
+    unawaited(_persistMessages());
   }
 
   @override

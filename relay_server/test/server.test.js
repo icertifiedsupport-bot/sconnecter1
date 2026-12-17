@@ -38,20 +38,26 @@ function waitForMessage(ws, predicate = () => true) {
   });
 }
 
-test('rejects invalid token', async () => {
+test('rejects invalid room token', async () => {
   const relay = createRelayServer({
     port: 0,
-    secretToken: 'super-secret',
+    secretToken: '',
     logger: { log: () => {}, warn: () => {}, error: () => {} },
   });
   const port = await relay.start();
 
   try {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}?token=wrong&room=r1&role=client`);
+    // Host creates room r1 with token '482916'
+    const host = await connectWs(`ws://127.0.0.1:${port}?token=482916&room=r1&role=host`);
+    await waitForMessage(host, (m) => m.type === 'auth_ok');
+
+    // Client attempts to join r1 with wrong token
+    const ws = new WebSocket(`ws://127.0.0.1:${port}?token=999999&room=r1&role=client`);
     const closeCode = await new Promise((resolve) => {
       ws.on('close', (code) => resolve(code));
     });
     assert.equal(closeCode, 4003);
+    host.close();
   } finally {
     await relay.stop();
   }
