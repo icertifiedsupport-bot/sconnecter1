@@ -72,6 +72,7 @@ def main() -> None:
                 msg.get("x_norm", 0.5),
                 msg.get("y_norm", 0.5),
                 streamer.get_primary_monitor_rect(),
+                double=bool(msg.get("double", False)),
             )
         elif mtype == "keyboard_type":
             handle_keyboard_type(msg.get("text", ""))

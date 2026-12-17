@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/connection_service.dart';
@@ -125,7 +126,7 @@ class _RemoteScreenState extends State<RemoteScreen> {
                       if (_screenExpanded) ...[
                         const SizedBox(height: 8),
                         AspectRatio(
-                          aspectRatio: 16 / 9,
+                          aspectRatio: svc.latestFrameWidth / svc.latestFrameHeight,
                           child: ClipRRect(
                             borderRadius: BorderRadius.circular(10),
                             child: Container(
@@ -134,13 +135,14 @@ class _RemoteScreenState extends State<RemoteScreen> {
                                   ? Center(
                                       child: Text(
                                         svc.isHostOnline
-                                            ? 'Tap "Stream" to view laptop screen'
+                                            ? 'Loading laptop screen...'
                                             : 'Laptop is offline',
                                         style: const TextStyle(color: Color(0xFF64748B)),
                                       ),
                                     )
                                   : LayoutBuilder(
                                       builder: (context, constraints) {
+                                        Offset? doubleTapPos;
                                         return InteractiveViewer(
                                           transformationController: _transformController,
                                           minScale: 1.0,
@@ -152,10 +154,20 @@ class _RemoteScreenState extends State<RemoteScreen> {
                                                 details.localPosition.dy / constraints.maxHeight,
                                               );
                                             },
+                                            onDoubleTapDown: (d) => doubleTapPos = d.localPosition,
+                                            onDoubleTap: () {
+                                              if (doubleTapPos != null) {
+                                                svc.sendTapScreen(
+                                                  doubleTapPos!.dx / constraints.maxWidth,
+                                                  doubleTapPos!.dy / constraints.maxHeight,
+                                                  doubleTap: true,
+                                                );
+                                              }
+                                            },
                                             child: Image.memory(
                                               svc.latestScreenFrame!,
                                               gaplessPlayback: true,
-                                              fit: BoxFit.contain,
+                                              fit: BoxFit.fill,
                                               width: constraints.maxWidth,
                                               height: constraints.maxHeight,
                                             ),
@@ -301,28 +313,22 @@ class _RemoteScreenState extends State<RemoteScreen> {
               ),
               const SizedBox(height: 8),
 
-              // Scroll Up / Scroll Down Buttons
+              // Hold-to-Scroll Up / Scroll Down Buttons
               Row(
                 children: [
                   Expanded(
-                    child: FilledButton.tonalIcon(
-                      onPressed: () {
-                        HapticFeedback.selectionClick();
-                        svc.sendMouseClick('scroll', dy: 3);
-                      },
-                      icon: const Icon(Icons.arrow_upward_rounded, size: 18),
-                      label: const Text('Scroll Up'),
+                    child: _HoldScrollButton(
+                      icon: Icons.arrow_upward_rounded,
+                      label: 'Hold: Scroll Up',
+                      onScrollStep: () => svc.sendMouseClick('scroll', dy: 5),
                     ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: FilledButton.tonalIcon(
-                      onPressed: () {
-                        HapticFeedback.selectionClick();
-                        svc.sendMouseClick('scroll', dy: -3);
-                      },
-                      icon: const Icon(Icons.arrow_downward_rounded, size: 18),
-                      label: const Text('Scroll Down'),
+                    child: _HoldScrollButton(
+                      icon: Icons.arrow_downward_rounded,
+                      label: 'Hold: Scroll Down',
+                      onScrollStep: () => svc.sendMouseClick('scroll', dy: -5),
                     ),
                   ),
                 ],
@@ -437,6 +443,80 @@ class _RemoteScreenState extends State<RemoteScreen> {
   }
 }
 
+class _HoldScrollButton extends StatefulWidget {
+  final IconData icon;
+  final String label;
+  final VoidCallback onScrollStep;
+
+  const _HoldScrollButton({
+    required this.icon,
+    required this.label,
+    required this.onScrollStep,
+  });
+
+  @override
+  State<_HoldScrollButton> createState() => _HoldScrollButtonState();
+}
+
+class _HoldScrollButtonState extends State<_HoldScrollButton> {
+  Timer? _timer;
+  bool _holding = false;
+
+  void _startHold() {
+    if (_holding) return;
+    setState(() => _holding = true);
+    HapticFeedback.selectionClick();
+    widget.onScrollStep();
+    _timer = Timer.periodic(const Duration(milliseconds: 65), (_) {
+      widget.onScrollStep();
+    });
+  }
+
+  void _stopHold() {
+    _timer?.cancel();
+    _timer = null;
+    if (mounted && _holding) {
+      setState(() => _holding = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTapDown: (_) => _startHold(),
+      onTapUp: (_) => _stopHold(),
+      onTapCancel: _stopHold,
+      child: Container(
+        height: 40,
+        decoration: BoxDecoration(
+          color: _holding ? const Color(0xFF0E7490) : const Color(0xFF1E293B),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: _holding ? const Color(0xFF06B6D4) : const Color(0xFF334155),
+          ),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(widget.icon, size: 18, color: Colors.white),
+            const SizedBox(width: 6),
+            Text(
+              widget.label,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.white),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _ShortcutChip extends StatelessWidget {
   final String label;
   final VoidCallback onTap;
@@ -521,30 +601,44 @@ class _FullscreenStreamPageState extends State<_FullscreenStreamPage> {
                 if (frame == null) {
                   return const Center(child: Text('Waiting for frame...'));
                 }
-                return LayoutBuilder(
-                  builder: (context, constraints) {
-                    return InteractiveViewer(
-                      minScale: 1.0,
-                      maxScale: 6.0,
-                      child: GestureDetector(
-                        onTapUp: (details) {
-                          svc.sendTapScreen(
-                            details.localPosition.dx / constraints.maxWidth,
-                            details.localPosition.dy / constraints.maxHeight,
-                          );
-                        },
-                        child: Center(
-                          child: Image.memory(
-                            frame,
-                            gaplessPlayback: true,
-                            fit: BoxFit.contain,
-                            width: constraints.maxWidth,
-                            height: constraints.maxHeight,
+                return Center(
+                  child: AspectRatio(
+                    aspectRatio: svc.latestFrameWidth / svc.latestFrameHeight,
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        Offset? doubleTapPos;
+                        return InteractiveViewer(
+                          minScale: 1.0,
+                          maxScale: 6.0,
+                          child: GestureDetector(
+                            onTapUp: (details) {
+                              svc.sendTapScreen(
+                                details.localPosition.dx / constraints.maxWidth,
+                                details.localPosition.dy / constraints.maxHeight,
+                              );
+                            },
+                            onDoubleTapDown: (d) => doubleTapPos = d.localPosition,
+                            onDoubleTap: () {
+                              if (doubleTapPos != null) {
+                                svc.sendTapScreen(
+                                  doubleTapPos!.dx / constraints.maxWidth,
+                                  doubleTapPos!.dy / constraints.maxHeight,
+                                  doubleTap: true,
+                                );
+                              }
+                            },
+                            child: Image.memory(
+                              frame,
+                              gaplessPlayback: true,
+                              fit: BoxFit.fill,
+                              width: constraints.maxWidth,
+                              height: constraints.maxHeight,
+                            ),
                           ),
-                        ),
-                      ),
-                    );
-                  },
+                        );
+                      },
+                    ),
+                  ),
                 );
               },
             ),
@@ -617,15 +711,20 @@ class _FullscreenStreamPageState extends State<_FullscreenStreamPage> {
                         ),
                       ),
                       const SizedBox(width: 6),
-                      IconButton.filledTonal(
-                        tooltip: 'Scroll Up',
-                        onPressed: () => svc.sendMouseClick('scroll', dy: 3),
-                        icon: const Icon(Icons.arrow_upward_rounded),
+                      Expanded(
+                        child: _HoldScrollButton(
+                          icon: Icons.arrow_upward_rounded,
+                          label: 'Up',
+                          onScrollStep: () => svc.sendMouseClick('scroll', dy: 5),
+                        ),
                       ),
-                      IconButton.filledTonal(
-                        tooltip: 'Scroll Down',
-                        onPressed: () => svc.sendMouseClick('scroll', dy: -3),
-                        icon: const Icon(Icons.arrow_downward_rounded),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: _HoldScrollButton(
+                          icon: Icons.arrow_downward_rounded,
+                          label: 'Down',
+                          onScrollStep: () => svc.sendMouseClick('scroll', dy: -5),
+                        ),
                       ),
                     ],
                   ),

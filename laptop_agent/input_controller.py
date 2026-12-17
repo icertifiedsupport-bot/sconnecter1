@@ -37,8 +37,13 @@ def handle_mouse_click(button: str, dy: float = 0.0) -> None:
             pyautogui.scroll(clicks)
 
 
-def handle_tap_screen(x_norm: float, y_norm: float, monitor_rect: dict | None = None) -> None:
-    """Click at normalized (0..1) coordinates on the primary monitor."""
+def handle_tap_screen(
+    x_norm: float,
+    y_norm: float,
+    monitor_rect: dict | None = None,
+    double: bool = False,
+) -> None:
+    """Click (or double-click) at normalized (0..1) coordinates on the primary monitor."""
     x_clamped = max(0.0, min(1.0, float(x_norm)))
     y_clamped = max(0.0, min(1.0, float(y_norm)))
 
@@ -50,7 +55,10 @@ def handle_tap_screen(x_norm: float, y_norm: float, monitor_rect: dict | None = 
         target_x = int(x_clamped * screen_w)
         target_y = int(y_clamped * screen_h)
 
-    pyautogui.click(x=target_x, y=target_y, button="left")
+    if double:
+        pyautogui.doubleClick(x=target_x, y=target_y, button="left")
+    else:
+        pyautogui.click(x=target_x, y=target_y, button="left")
 
 
 def handle_keyboard_type(text: str) -> None:

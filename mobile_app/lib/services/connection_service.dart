@@ -25,14 +25,16 @@ class ConnectionService extends ChangeNotifier {
   String relayUrl = _defaultRelayUrl;
   String roomId = 'my-laptop-room';
   String secretToken = '';
-  int streamFps = 8;
-  int streamQuality = 45;
+  int streamFps = 12;
+  int streamQuality = 40;
 
   bool isConnected = false;
   bool isHostOnline = false;
   bool isStreaming = false;
   String statusText = 'Not configured';
   Uint8List? latestScreenFrame;
+  int latestFrameWidth = 16;
+  int latestFrameHeight = 9;
 
   final List<ChatItem> messages = [];
 
@@ -201,11 +203,18 @@ class ConnectionService extends ChangeNotifier {
           isHostOnline = msg['hostOnline'] == true;
           statusText = isHostOnline ? 'Laptop Online' : 'Relay Connected (Laptop Offline)';
           notifyListeners();
+          if (isHostOnline) {
+            setScreenStream(true);
+          }
           break;
 
         case 'host_status':
           isHostOnline = msg['online'] == true;
-          if (!isHostOnline) isStreaming = false;
+          if (!isHostOnline) {
+            isStreaming = false;
+          } else if (!isStreaming) {
+            setScreenStream(true);
+          }
           statusText = isHostOnline ? 'Laptop Online' : 'Laptop Offline';
           notifyListeners();
           break;
@@ -219,6 +228,12 @@ class ConnectionService extends ChangeNotifier {
           final b64 = msg['data'] as String?;
           if (b64 != null && b64.isNotEmpty) {
             latestScreenFrame = base64Decode(b64);
+            final fw = msg['width'] as int?;
+            final fh = msg['height'] as int?;
+            if (fw != null && fh != null && fw > 0 && fh > 0) {
+              latestFrameWidth = fw;
+              latestFrameHeight = fh;
+            }
             notifyListeners();
           }
           break;
@@ -325,11 +340,12 @@ class ConnectionService extends ChangeNotifier {
     });
   }
 
-  void sendTapScreen(double xNorm, double yNorm) {
+  void sendTapScreen(double xNorm, double yNorm, {bool doubleTap = false}) {
     _sendRaw({
       'type': 'tap_screen',
       'x_norm': xNorm.clamp(0.0, 1.0),
       'y_norm': yNorm.clamp(0.0, 1.0),
+      if (doubleTap) 'double': true,
     });
   }
 

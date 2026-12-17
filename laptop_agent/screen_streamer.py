@@ -63,6 +63,7 @@ class ScreenStreamer:
             pass
 
         buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=self.quality, optimize=True)
+        # Skip optimize=True for much faster, lower-latency real-time encoding
+        img.save(buf, format="JPEG", quality=self.quality)
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
         return b64, img.width, img.height
