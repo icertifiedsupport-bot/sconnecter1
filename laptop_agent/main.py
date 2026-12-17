@@ -4,7 +4,9 @@ import asyncio
 import base64
 from datetime import datetime
 import json
+import logging
 from pathlib import Path
+import sys
 import threading
 import time
 import uuid
@@ -27,6 +29,21 @@ from ui import CompanionUI
 
 def main() -> None:
     cfg = load_config()
+    log_path = cfg.history_file.parent / "agent.log"
+
+    # In --windowed PyInstaller EXEs, stdout/stderr are None; redirect to agent.log
+    if sys.stdout is None:
+        sys.stdout = open(log_path, "a", encoding="utf-8", buffering=1)
+    if sys.stderr is None:
+        sys.stderr = open(log_path, "a", encoding="utf-8", buffering=1)
+
+    logging.basicConfig(
+        filename=str(log_path),
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(message)s",
+    )
+    logging.info("S.Connector Agent starting...")
+
     streamer = ScreenStreamer(
         fps=cfg.screen_fps,
         quality=cfg.screen_quality,
@@ -61,6 +78,12 @@ def main() -> None:
                 pass
 
     def on_message(msg: dict) -> None:
+        try:
+            _handle_message(msg)
+        except Exception as exc:
+            logging.exception("Error handling message %s: %s", msg.get("type"), exc)
+
+    def _handle_message(msg: dict) -> None:
         mtype = msg.get("type")
 
         if mtype == "mouse_move":
@@ -241,7 +264,16 @@ def main() -> None:
     async def runner() -> None:
         await asyncio.gather(bridge.run(), screen_stream_loop())
 
-    bg_thread = threading.Thread(target=lambda: asyncio.run(runner()), daemon=True)
+    def run_bg_loop() -> None:
+        while True:
+            try:
+                asyncio.run(runner())
+                break
+            except Exception as exc:
+                logging.exception("Background loop crashed, restarting in 2s: %s", exc)
+                time.sleep(2.0)
+
+    bg_thread = threading.Thread(target=run_bg_loop, daemon=True)
     bg_thread.start()
 
     try:

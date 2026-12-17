@@ -1,6 +1,7 @@
 """Modern sidebar-based Dark Indigo desktop companion UI for S.Connector Laptop Agent."""
 
 from datetime import datetime
+import logging
 from pathlib import Path
 import platform
 import subprocess
@@ -69,6 +70,9 @@ class CompanionUI:
         self.root.title("PC Remote Hub — S.Connector")
         self.root.geometry("920x640")
         self.root.minsize(760, 540)
+        self.root.report_callback_exception = lambda exc, val, tb: logging.error(
+            "Tkinter callback error: %s", val, exc_info=(exc, val, tb)
+        )
 
         base_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
         icon_ico = base_dir / "app_icon.ico"
