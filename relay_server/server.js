@@ -1,5 +1,6 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 
 const MAX_PAYLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
@@ -300,8 +301,7 @@ export function createRelayServer({
 
 // Start automatically when run directly
 const isMainModule =
-  process.argv[1] &&
-  import.meta.url === new URL(`file:///${process.argv[1].replace(/\\/g, '/')}`).href;
+  Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isMainModule) {
   const server = createRelayServer();
